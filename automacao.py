@@ -69,14 +69,19 @@ def motivo_da_recusa(linha, numeros):
     linha   -> um dicionário com numero, cliente, peca, quantidade e prazo (tudo texto)
     numeros -> a lista dos números de pedido que já estão na planilha
     """
-    if linha["numero"] in numeros:
+    numero = (linha.get("numero") or "").strip()
+    peca = (linha.get("peca") or "").strip()
+    quantidade = (linha.get("quantidade") or "").strip()
+    prazo = (linha.get("prazo") or "").strip()
+
+    if numero in numeros:
         return "número já existe"
-    if linha["peca"] not in PECAS:
+    if peca not in PECAS:
         return "peça desconhecida"
-    if not linha["quantidade"].isdigit() or int(linha["quantidade"]) == 0:
+    if not quantidade.isdigit() or int(quantidade) <= 0:
         return "quantidade inválida"
     try:
-        date.fromisoformat(linha["prazo"])
+        date.fromisoformat(prazo)
     except ValueError:
         return "prazo precisa ser AAAA-MM-DD"
     return None
@@ -89,24 +94,62 @@ def motivo_da_recusa(linha, numeros):
 def importar_novos():
     """Importa os pedidos do CSV para a planilha e guarda o CSV na pasta processados."""
     # 3.1  Se o arquivo NOVOS não existe (.exists()), mostre um aviso e saia da função com return
+    if not NOVOS.exists():
+        print("Nenhum arquivo novos_pedidos.csv encontrado.")
+        return
+
     # 3.2  Abra a planilha: livro = load_workbook(PLANILHA)  e  aba = livro.active
-    # 3.3  Monte a lista dos números que já existem (primeira coluna, a partir da linha 2):
-    #      numeros = [linha[0] for linha in aba.iter_rows(min_row=2, values_only=True)]
-    # 3.4  Abra o CSV:  with open(NOVOS, encoding="utf-8-sig") as arquivo:
-    #      e percorra as linhas:  for linha in csv.DictReader(arquivo, delimiter=";"):
-    # 3.5  Para cada linha, chame motivo_da_recusa(linha, numeros) (o PASSO 2).
-    #      Se houver motivo: mostre "Recusado ..." e pule para a próxima linha (continue)
-    # 3.6  Se estiver certo, pegue a máquina e o preço:  maquina, preco = PECAS[linha["peca"]]
-    #      e acrescente a linha na planilha com aba.append([...]), NESTA ORDEM de colunas:
-    #      numero, date.today(), cliente, peca, maquina, int(quantidade), preco,
-    #      date.fromisoformat(prazo), "aberto", None
-    # 3.7  Acrescente o número em numeros (assim o CSV não importa o mesmo pedido duas vezes)
-    # 3.8  Depois do for, salve: livro.save(PLANILHA), dentro de um try.
-    #      Se der PermissionError: mostre "feche o Excel" e pare o robô com raise SystemExit(1)
-    # 3.9  Mova o CSV para a pasta "processados", com data e hora no nome, para nunca importar duas vezes:
-    #      NOVOS.rename(pasta / f"novos_pedidos_{datetime.now():%Y-%m-%d_%H%M%S}.csv")
-    # TESTE: devem entrar 3 pedidos e ser recusados 3. Abra a planilha no Excel para conferir (e feche!).
-    print("PASSO 3 ainda não feito: importar_novos()")      # apague esta linha quando terminar
+    livro = load_workbook(PLANILHA)
+    aba = livro.active
+
+    # 3.3  Monte a lista dos números que já existem (primeira coluna, a partir da linha 2)
+    numeros = [str(valor) if valor is not None else "" for valor in
+               (linha[0] for linha in aba.iter_rows(min_row=2, values_only=True))]
+
+    # 3.4  Abra o CSV e percorra as linhas
+    importados = 0
+    recusados = 0
+    with open(NOVOS, encoding="utf-8-sig") as arquivo:
+        for linha in csv.DictReader(arquivo, delimiter=";"):
+            # 3.5  Confere o pedido com o PASSO 2
+            motivo = motivo_da_recusa(linha, numeros)
+            if motivo is not None:
+                print(f"Recusado {linha['numero']}: {motivo}")
+                recusados += 1
+                continue
+
+            # 3.6  Pegue a máquina e o preço e acrescente a linha na planilha
+            maquina, preco = PECAS[linha["peca"]]
+            aba.append([
+                linha["numero"],
+                date.today(),
+                linha["cliente"],
+                linha["peca"],
+                maquina,
+                int(linha["quantidade"]),
+                preco,
+                date.fromisoformat(linha["prazo"]),
+                "aberto",
+                None,
+            ])
+
+            # 3.7  Acrescente o número para evitar importação duplicada dentro deste CSV
+            numeros.append(linha["numero"])
+            importados += 1
+
+    # 3.8  Salve a planilha, dentro de um try
+    try:
+        livro.save(PLANILHA)
+    except PermissionError:
+        print("Feche o Excel e rode o robô novamente.")
+        raise SystemExit(1)
+
+    # 3.9  Mova o CSV para a pasta processados
+    pasta = PASTA / "processados"
+    pasta.mkdir(exist_ok=True)
+    NOVOS.rename(pasta / f"novos_pedidos_{datetime.now():%Y-%m-%d_%H%M%S}.csv")
+
+    print(f"3. Importação concluída: {importados} pedido(s) importado(s), {recusados} recusado(s).")
 
 
 # ===========================================================================
@@ -152,9 +195,7 @@ def mostrar_alertas(pedidos):
     print(f"Vencem até {AVISO_DIAS} dias: {len(vencendo)}")
     if len(vencendo) > 0:
         print(vencendo[colunas].to_string(index=False))
-    # TESTE: confira um dos atrasados na planilha: o prazo já passou mesmo?
-    print("PASSO 5 ainda não feito: mostrar_alertas()")
-
+    
 
 # ===========================================================================
 # PASSO 6 de 11 · gerar_relatorio(pedidos)
@@ -162,18 +203,29 @@ def mostrar_alertas(pedidos):
 # ===========================================================================
 def gerar_relatorio(pedidos):
     """Cria relatorios/relatorio_AAAA-MM-DD.xlsx com as abas Por cliente e Atrasados."""
-    # 6.1  Crie a pasta "relatorios" (como no PASSO 1) e monte o caminho:
-    #      destino = pasta / f"relatorio_{date.today()}.xlsx"
-    # 6.2  Resumo por cliente, somando duas colunas:
-    #      por_cliente = pedidos.groupby("cliente")[["quantidade", "valor_total"]].sum()
-    # 6.3  Atrasados: situacao diferente de "entregue" E prazo menor que hoje (como no PASSO 5)
-    # 6.4  Grave as duas tabelas, cada uma numa aba:
-    #      with pd.ExcelWriter(destino, datetime_format="DD/MM/YYYY") as excel:
-    #          por_cliente.to_excel(excel, sheet_name="Por cliente")
-    #          atrasados.to_excel(excel, sheet_name="Atrasados", index=False)
-    # 6.5  Mostre na tela o nome do relatório criado
-    # TESTE: abra o relatório no Excel. As duas abas estão lá?
-    print("PASSO 6 ainda não feito: gerar_relatorio()")     # apague esta linha quando terminar
+    pasta = PASTA / "relatorios"
+    pasta.mkdir(exist_ok=True)
+
+    destino = pasta / f"relatorio_{date.today():%Y-%m-%d}.xlsx"
+
+    por_cliente = (pedidos.groupby("cliente", as_index=False)
+                   .agg(pedidos=("numero", "count"),
+                        pecas=("quantidade", "sum"),
+                        faturamento=("valor_total", "sum")))
+
+    hoje = pd.Timestamp(date.today())
+    atrasados = pedidos[(pedidos["situacao"] != "entregue") & (pedidos["prazo"] < hoje)]
+    atrasados = atrasados[["numero", "cliente", "peca", "quantidade", "prazo", "situacao"]]
+
+    try:
+        with pd.ExcelWriter(destino, engine="openpyxl") as arquivo_excel:
+            por_cliente.to_excel(arquivo_excel, sheet_name="Por cliente", index=False)
+            atrasados.to_excel(arquivo_excel, sheet_name="Atrasados", index=False)
+    except PermissionError:
+        print("Feche o relatório no Excel e rode o robô novamente.")
+        raise SystemExit(1)
+
+    print("6. Relatório criado:", destino.name)
 
 
 # ---------------------------------------------------------------------------
