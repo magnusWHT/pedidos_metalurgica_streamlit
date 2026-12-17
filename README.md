@@ -59,7 +59,7 @@ python -m venv .venv
 Linux/macOS:
 
 ```bash
-source .venv/bin/bin/activate
+source .venv/bin/activate
 ```
 
 Windows:
